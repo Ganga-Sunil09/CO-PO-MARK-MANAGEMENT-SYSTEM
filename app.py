@@ -71,27 +71,212 @@ if not st.user.is_logged_in:
             st.session_state.pop(key, None)
 
     st.markdown("""
-    <style>
-    .stApp {background:linear-gradient(135deg,#20243A,#343B50,#20243A);}
-    .block-container {padding-top:0rem;padding-bottom:0rem;}
-    .intro-container {min-height:78vh;display:flex;flex-direction:column;
-      align-items:center;justify-content:center;text-align:center;}
-    .app-name {color:#E8D7B5;font-size:45px;font-weight:900;
-      letter-spacing:2px;text-transform:uppercase;
-      text-shadow:0 4px 15px rgba(0,0,0,.25);}
-    .developer-info {margin-top:28px;text-align:center;}
-    .developer-name {color:#B99A62;font-size:23px;font-weight:800;
-      letter-spacing:1.5px;margin-bottom:10px;}
-    .department,.college {color:#E8D7B5;letter-spacing:1px;line-height:1.9;}
-    .college-logo {width:250px;height:auto;margin-top:18px;object-fit:contain;}
-    div.stButton>button {background:#E8D7B5;color:#20243A;border-radius:30px;
-      border:0;min-height:48px;font-size:16px;font-weight:700;}
-    div.st-key-login_button {display:flex;justify-content:center;width:100%;}
-    div.st-key-login_button button {background:transparent;color:#E8D7B5;
-      border:0;box-shadow:none;font-size:40px;font-weight:800;}
-    .login-container {margin-top:8px;text-align:center;color:white;}
-    .login-container p {color:#F7F5EF;font-size:16px;line-height:1.6;}
-    </style>
+    
+<style>
+.stApp {
+    background: linear-gradient(135deg, #20243A, #343B50, #20243A);
+}
+
+.block-container {
+    padding-top: 0rem;
+    padding-bottom: 0rem;
+}
+
+/* Main animation container */
+.intro-container {
+    height: 82vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+}
+
+/* Application name */
+.app-name {
+    color: #E8D7B5;
+    font-size: 45px;
+    font-weight: 900;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    text-shadow: 0px 4px 15px rgba(0,0,0,0.25);
+    animation: titleAnimation 2s ease-in-out forwards;
+}
+
+/* Developer information */
+.developer-info {
+    margin-top: 28px;
+    text-align: center;
+    opacity: 0;
+    animation: developerAnimation 1.5s ease forwards;
+    animation-delay: 1.8s;
+}
+
+.developer-name {
+    color: #B99A62;
+    font-size: 23px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    margin-bottom: 10px;
+}
+
+.department {
+    color: #E8D7B5;
+    font-size: 17px;
+    font-weight: 500;
+    letter-spacing: 1px;
+    line-height: 1.9;
+}
+
+.college {
+    color: #E8D7B5;
+    font-size: 16px;
+    font-weight: 400;
+    letter-spacing: 0.5px;
+}
+
+/* College logo */
+.college-logo {
+    width: 250px;
+    height: auto;
+    margin-top: 18px;
+    object-fit: contain;
+}
+
+/* Animations */
+@keyframes titleMoveUp {
+    0% {
+        transform: translateY(100px);
+        opacity: 0;
+    }
+    100% {
+        transform: translateY(-180px);
+        opacity: 1;
+    }
+}
+
+@keyframes titleAnimation {
+    0% {
+        transform: translateY(100px) scale(0.8);
+        opacity: 0;
+    }
+    50% {
+        opacity: 1;
+    }
+    100% {
+        transform: translateY(-20px) scale(1);
+        opacity: 1;
+    }
+}
+
+@keyframes developerAnimation {
+    from {
+        opacity: 0;
+        transform: translateY(35px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+/* General button styling */
+div.stButton > button {
+    background-color: #E8D7B5;
+    color: #20243A;
+    border-radius: 30px;
+    border: none;
+    min-height: 48px;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+div.stButton > button:hover {
+    background-color: white;
+    color: #20243A;
+    border: none;
+}
+
+/* Login animation */
+.login-container {
+    margin-top: 8px;
+    text-align: center;
+    color: #FFFFFF;
+    width: 100%;
+    opacity: 0;
+    animation: loginAnimation 1s ease forwards;
+    animation-delay: 3.3s;
+}
+
+.login-container p {
+    color: #F7F5EF;
+    font-size: 16px;
+    line-height: 1.6;
+    text-align: center;
+    margin-top: 0;
+}
+
+/* Login button only */
+div.st-key-login_button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100% !important;
+    visibility: hidden;
+    opacity: 0;
+    animation: loginAnimation 1s ease forwards;
+    animation-delay: 3.3s;
+}
+
+div.st-key-login_button div.stButton {
+    display: flex;
+    justify-content: center;
+    width: 100% !important;
+}
+
+div.st-key-login_button button {
+    width: auto !important;
+    min-height: 64px !important;
+    margin: 0 auto !important;
+    padding: 0.1rem 1rem !important;
+    background: transparent !important;
+    color: #E8D7B5 !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+
+div.st-key-login_button button p {
+    font-size: 44px !important;
+    font-weight: 800 !important;
+    line-height: 1.2 !important;
+}
+
+@keyframes loginAnimation {
+    from {
+        visibility: visible;
+        opacity: 0;
+        transform: translateY(35px);
+    }
+    to {
+        visibility: visible;
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+div.st-key-login_button button:hover {
+    background: transparent !important;
+    color: #FFFFFF !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+
+div.st-key-login_button button:focus {
+    outline: none !important;
+    box-shadow: none !important;
+}
+</style>
+
     """, unsafe_allow_html=True)
 
     logo_html = ""
