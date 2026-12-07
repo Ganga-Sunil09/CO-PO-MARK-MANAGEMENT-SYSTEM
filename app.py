@@ -15,11 +15,14 @@ import streamlit as st
 # =========================================================
 
 st.set_page_config(
-    page_title="CO-PO Management System",
+    page_title="CO-PO Data Entry Dashboard",
     page_icon="📊",
     layout="wide"
 )
 
+COURSE_FILE = "All_Courses_Consolidated.xlsx"
+COURSE_SHEET = "All Courses"
+COURSE_LIST_FILE = "Course list.xlsx"
 STUDENT_FILE = "csv-4.csv"
 
 ASSESSMENT_TYPES = ["PA1", "PA2", "LE", "LM", "ND"]
@@ -633,6 +636,124 @@ def generate_assessment_id(
 
 
 # =========================================================
+# LOAD COURSE DATA
+# =========================================================
+
+@st.cache_data(show_spinner=False)
+def load_course_data(file_path, course_list_path=None):
+
+    records = []
+
+    master = pd.read_excel(
+        file_path,
+        sheet_name=COURSE_SHEET,
+        header=0
+    )
+
+    required = [
+        "Program Code",
+        "Program",
+        "Program Type",
+        "Handling Department"
+    ]
+
+    missing = [
+        col for col in required
+        if col not in master.columns
+    ]
+
+    if missing:
+
+        raise ValueError(
+            "The All Courses sheet is missing these columns: "
+            + ", ".join(missing)
+        )
+
+    for _, row in master.iterrows():
+
+        title = clean_text(row.get("Program", ""))
+        code_value = clean_text(row.get("Program Code", ""))
+
+        if title and code_value:
+
+            records.append({
+                "Course Title": title,
+                "Course Code": code_value,
+                "Course Type": clean_text(row.get("Program Type", "")),
+                "Department": clean_text(
+                    row.get("Handling Department", "")
+                ),
+                "Source": "All_Courses_Consolidated.xlsx"
+            })
+
+    if course_list_path and Path(course_list_path).exists():
+
+        course_list = pd.read_excel(
+            course_list_path,
+            sheet_name=0,
+            header=0
+        )
+
+        title_col = find_column(
+            course_list,
+            ["Course Title", "Program", "Program Title"]
+        )
+
+        code_col = find_column(
+            course_list,
+            ["Course Code", "Program Code"]
+        )
+
+        type_col = find_column(
+            course_list,
+            ["Course Type", "Program Type", "Category"]
+        )
+
+        if title_col and code_col:
+
+            for _, row in course_list.iterrows():
+
+                title = clean_text(row.get(title_col, ""))
+                code_value = clean_text(row.get(code_col, ""))
+
+                if title and code_value:
+
+                    records.append({
+                        "Course Title": title,
+                        "Course Code": code_value,
+                        "Course Type": (
+                            clean_text(row.get(type_col, ""))
+                            if type_col else ""
+                        ),
+                        "Department": "",
+                        "Source": "Course list.xlsx"
+                    })
+
+    result = pd.DataFrame(records)
+
+    if result.empty:
+
+        raise ValueError(
+            "No course titles and course codes were found in the Excel files."
+        )
+
+    result["_title_key"] = result["Course Title"].apply(normalise)
+    result["_type_key"] = result["Course Type"].apply(normalise)
+    result["_department_key"] = result["Department"].apply(
+        department_key
+    )
+
+    return result.drop_duplicates(
+        subset=[
+            "_title_key",
+            "Course Code",
+            "_type_key",
+            "_department_key"
+        ]
+    ).reset_index(drop=True)
+
+
+# =========================================================
 # LOAD STUDENT DATA
 # =========================================================
 
@@ -717,6 +838,89 @@ def load_student_data(file_path):
         df[col] = df[col].apply(clean_text)
 
     return df
+
+
+# =========================================================
+# COURSE CODE LOOKUP
+# =========================================================
+
+def get_course_code(
+    course_lookup,
+    department,
+    programme_type,
+    course_title
+):
+
+    title_key = normalise(course_title)
+    type_key = normalise(programme_type)
+
+    candidates = course_lookup[
+        course_lookup["_title_key"] == title_key
+    ].copy()
+
+    if candidates.empty:
+
+        return "", (
+            "No matching course title was found in either Excel file."
+        )
+
+    type_matches = candidates[
+        candidates["_type_key"] == type_key
+    ]
+
+    if not type_matches.empty:
+        candidates = type_matches
+
+    def base_department(value):
+
+        key = department_key(value)
+        key = key.replace("sf", "")
+
+        return key
+
+    candidates["_base_department_key"] = (
+        candidates["Department"].apply(base_department)
+    )
+
+    wanted_department = base_department(department)
+
+    dept_matches = candidates[
+        candidates["_base_department_key"] == wanted_department
+    ]
+
+    if not dept_matches.empty:
+        candidates = dept_matches
+
+    codes = sorted({
+        clean_text(value)
+        for value in candidates["Course Code"].tolist()
+        if clean_text(value)
+    })
+
+    if len(codes) == 1:
+        return codes[0], ""
+
+    if len(codes) > 1:
+
+        exact_type = candidates[
+            candidates["_type_key"] == type_key
+        ]
+
+        exact_codes = sorted({
+            clean_text(value)
+            for value in exact_type["Course Code"].tolist()
+            if clean_text(value)
+        })
+
+        if len(exact_codes) == 1:
+            return exact_codes[0], ""
+
+        return "", (
+            "More than one different course code matches this title. "
+            "The code is left blank to avoid displaying an incorrect code."
+        )
+
+    return "", "No course code is available for this course."
 
 
 # =========================================================
@@ -1111,327 +1315,315 @@ def process_marks_upload(
 
 
 # =========================================================
-# INSTITUTIONAL LOGIN AND ROLE IDENTIFICATION
+# INSTITUTIONAL LOGIN, ROLE VERIFICATION AND COURSE ACCESS
 # =========================================================
 
-TEACHER_FILE = "teachers.xlsx"
-LOGIN_STUDENT_FILE = "students.csv"
-
-login_defaults = {
-    "logged_in": False,
-    "user_role": None,
-    "user_name": None,
-    "user_email": None,
-    "teacher_courses": None,
-    "selected_course_details": None,
-    "show_data_entry": False,
-}
-
-for state_key, default_value in login_defaults.items():
-    if state_key not in st.session_state:
-        st.session_state[state_key] = default_value
+AUTH_TEACHER_FILE = "teachers.xlsx"
+AUTH_STUDENT_FILE = "students.csv"
 
 
-def normalize_email(value):
+def auth_text(value):
     if pd.isna(value):
         return ""
-    return str(value).strip().lower()
+    return " ".join(str(value).replace("\u00a0", " ").strip().split())
 
 
-@st.cache_data(show_spinner=False)
-def load_login_data():
-    teacher_data = pd.read_excel(TEACHER_FILE, dtype=str).fillna("")
-    login_student_data = pd.read_csv(
-        LOGIN_STUDENT_FILE,
-        dtype=str,
-        encoding="utf-8-sig",
-        keep_default_na=False
-    )
-    teacher_data.columns = teacher_data.columns.str.strip().str.lower()
-    login_student_data.columns = login_student_data.columns.str.strip().str.lower()
-    return teacher_data, login_student_data
+def auth_email(value):
+    return auth_text(value).casefold()
 
 
-def logout_user():
-    for state_key in list(st.session_state.keys()):
-        if state_key.startswith((
-            "teacher_", "direct_", "upload_", "edit_assessment_",
-            "assessment_editor_", "selected_", "programme_type_",
-            "course_v2_", "selected_cos_", "final_report_"
-        )):
-            st.session_state.pop(state_key, None)
-    for state_key, default_value in login_defaults.items():
-        st.session_state[state_key] = default_value
+def auth_logout():
+    for key in list(st.session_state.keys()):
+        if key.startswith("teacher_") or key in {
+            "logged_in", "user_role", "user_name", "user_email",
+            "teacher_courses", "selected_course_details", "data_entry_unlocked"
+        }:
+            st.session_state.pop(key, None)
     st.logout()
 
 
-# Required data files: the login roster and marks roster serve different purposes.
-required_login_files = [TEACHER_FILE, LOGIN_STUDENT_FILE, STUDENT_FILE]
-missing_login_files = [name for name in required_login_files if not Path(name).exists()]
-if missing_login_files:
-    st.error("Required file(s) not found in the app folder: " + ", ".join(missing_login_files))
-    st.info("Keep app.py, teachers.xlsx, students.csv and csv-4.csv in the project folder.")
+@st.cache_data(show_spinner=False)
+def load_auth_rosters():
+    teacher_df = pd.read_excel(AUTH_TEACHER_FILE, dtype=str).fillna("")
+    student_roster = pd.read_csv(
+        AUTH_STUDENT_FILE, dtype=str, encoding="utf-8-sig", keep_default_na=False
+    )
+    teacher_df.columns = [auth_text(c).casefold() for c in teacher_df.columns]
+    student_roster.columns = [auth_text(c).casefold() for c in student_roster.columns]
+    return teacher_df, student_roster
+
+
+required_auth_files = [
+    f for f in (AUTH_TEACHER_FILE, AUTH_STUDENT_FILE) if not Path(f).exists()
+]
+if required_auth_files:
+    st.error("Missing login roster file(s): " + ", ".join(required_auth_files))
+    st.info("Keep teachers.xlsx and students.csv beside app.py.")
     st.stop()
 
 try:
-    teachers, login_students = load_login_data()
+    auth_teachers, auth_students = load_auth_rosters()
 except Exception as exc:
-    st.error(f"Unable to load the institutional login files: {exc}")
+    st.error(f"Unable to load institutional login records: {exc}")
     st.stop()
 
-teacher_required = [
+teacher_required_columns = [
     "course code", "semester", "course name", "course type",
     "offering department", "teacher name", "email id"
 ]
-login_student_required = [
+student_required_columns = [
     "first name [required]", "last name [required]", "email address [required]"
 ]
-missing_teacher_columns = [c for c in teacher_required if c not in teachers.columns]
-missing_login_student_columns = [c for c in login_student_required if c not in login_students.columns]
-if missing_teacher_columns or missing_login_student_columns:
-    st.error("Required columns are missing in the institutional login files.")
+missing_teacher_columns = [c for c in teacher_required_columns if c not in auth_teachers.columns]
+missing_student_columns = [c for c in student_required_columns if c not in auth_students.columns]
+if missing_teacher_columns or missing_student_columns:
     if missing_teacher_columns:
-        st.write("Missing teachers.xlsx columns:", missing_teacher_columns)
-    if missing_login_student_columns:
-        st.write("Missing students.csv columns:", missing_login_student_columns)
+        st.error("Missing teachers.xlsx columns: " + ", ".join(missing_teacher_columns))
+    if missing_student_columns:
+        st.error("Missing students.csv columns: " + ", ".join(missing_student_columns))
     st.stop()
 
-# Main application banner. The existing dashboard teal palette is retained.
-st.markdown(
-    """
-    <div style="background:#115E59;padding:18px 24px;margin-bottom:18px;border-radius:12px;">
-      <div style="color:white;font-size:28px;font-weight:700;">📊 CO-PO Management System</div>
-      <div style="color:#D9F0EC;font-size:15px;margin-top:5px;">College Academic Management Portal</div>
-      <div style="color:#D1FAE5;font-size:13px;margin-top:9px;">Developed by MIMAMSA | Department of Statistics, B.C.M. College, Kottayam (Autonomous)</div>
-    </div>
-    """,
-    unsafe_allow_html=True
-)
+# Streamlit's authentication API is available only in supported recent releases.
+# Use getattr for the login-state property so an older/mismatched runtime does not
+# crash with AttributeError before we can show a useful message.
+if not hasattr(st, "user") or not callable(getattr(st, "login", None)):
+    st.error(
+        "Institutional Google sign-in is unavailable in this Streamlit runtime. "
+        "Update the app dependencies and redeploy."
+    )
+    st.stop()
 
-# Google authentication: only verified institutional accounts are accepted.
-if not st.user.is_logged_in:
-    for state_key, default_value in login_defaults.items():
-        st.session_state[state_key] = default_value
-    st.subheader("Login")
-    st.write("Sign in using your institutional Google account to access the academic management portal.")
+try:
+    current_user = st.user
+    is_logged_in = bool(getattr(current_user, "is_logged_in", False))
+except Exception:
+    is_logged_in = False
+
+if not is_logged_in:
+    st.title("CO-PO Data Entry Dashboard")
+    st.caption("Institutional Academic Assessment Portal")
+    st.info("Sign in using your verified BCM College institutional Google account.")
     if st.button("Login using Institutional Mail ID", use_container_width=True):
         st.login()
     st.stop()
 
-email = normalize_email(st.user.get("email", ""))
-email_verified = st.user.get("email_verified", False)
-if not email or email_verified is not True or not email.endswith("@bcmcollege.ac.in"):
-    st.session_state["logged_in"] = False
-    st.error("Access denied. Please sign in using your verified BCM College institutional Google account.")
-    if st.button("Sign out", key="invalid_account_signout"):
-        logout_user()
+signed_in_email = auth_email(current_user.get("email", ""))
+verified_email = current_user.get("email_verified", False)
+if not signed_in_email or verified_email is not True or not signed_in_email.endswith("@bcmcollege.ac.in"):
+    st.error("Access denied. Please sign in using your verified @bcmcollege.ac.in Google account.")
+    if st.button("Sign out"):
+        auth_logout()
     st.stop()
 
-teacher_record = teachers[teachers["email id"].apply(normalize_email) == email].copy()
-student_record = login_students[
-    login_students["email address [required]"].apply(normalize_email) == email
+teacher_match = auth_teachers[
+    auth_teachers["email id"].apply(auth_email).eq(signed_in_email)
+].copy()
+student_match = auth_students[
+    auth_students["email address [required]"].apply(auth_email).eq(signed_in_email)
 ].copy()
 
-if not teacher_record.empty and not student_record.empty:
-    st.session_state["logged_in"] = False
+if not teacher_match.empty and not student_match.empty:
     st.error("This email appears in both teacher and student records. Please contact the administrator.")
-    if st.button("Sign out", key="duplicate_account_signout"):
-        logout_user()
+    if st.button("Sign out"):
+        auth_logout()
     st.stop()
-elif not teacher_record.empty:
-    teacher_name = clean_text(teacher_record["teacher name"].iloc[0])
+elif not teacher_match.empty:
+    teacher_name = auth_text(teacher_match["teacher name"].iloc[0])
     if not teacher_name:
         st.error("Teacher name is missing in teachers.xlsx.")
-        if st.button("Sign out", key="missing_teacher_name_signout"):
-            logout_user()
         st.stop()
-    st.session_state["logged_in"] = True
     st.session_state["user_role"] = "Teacher"
     st.session_state["user_name"] = teacher_name
-    st.session_state["user_email"] = email
-    st.session_state["teacher_courses"] = teacher_record
-elif not student_record.empty:
-    student = student_record.iloc[0]
+    st.session_state["user_email"] = signed_in_email
+    st.session_state["teacher_courses"] = teacher_match
+elif not student_match.empty:
+    student_row = student_match.iloc[0]
     student_name = (
-        clean_text(student["first name [required]"]) + " " +
-        clean_text(student["last name [required]"])
+        auth_text(student_row["first name [required]"]) + " " +
+        auth_text(student_row["last name [required]"])
     ).strip()
-    st.session_state["logged_in"] = True
     st.session_state["user_role"] = "Student"
     st.session_state["user_name"] = student_name
-    st.session_state["user_email"] = email
+    st.session_state["user_email"] = signed_in_email
     st.session_state["teacher_courses"] = None
     st.session_state["selected_course_details"] = None
-    st.session_state["show_data_entry"] = False
 else:
-    st.session_state["logged_in"] = False
-    st.error("Your institutional email is authenticated, but it is not registered in the college teacher or student records.")
-    if st.button("Sign out", key="unregistered_signout"):
-        logout_user()
+    st.error("Your institutional email is not registered in teachers.xlsx or students.csv.")
+    if st.button("Sign out"):
+        auth_logout()
     st.stop()
 
-
-# =========================================================
-# LOGGED-IN HEADER AND ROLE-BASED ROUTING
-# =========================================================
-
-header_col, logout_col = st.columns([8, 1])
-with header_col:
+header_left, header_right = st.columns([5, 1])
+with header_left:
     st.success(f"Welcome, {st.session_state['user_name']}")
-with logout_col:
-    if st.button("Logout", key="top_logout", use_container_width=True):
-        logout_user()
+    st.caption(f"Signed in as {st.session_state['user_email']} · Role: {st.session_state['user_role']}")
+with header_right:
+    if st.button("Logout", key="auth_logout_button", use_container_width=True):
+        auth_logout()
 
 if st.session_state["user_role"] == "Student":
-    st.divider()
-    st.subheader("Student Dashboard")
-    st.info("Student login successful. The final marksheet module can be connected here.")
+    st.title("Student Dashboard")
+    st.info("Student login successful. Student access is separate from teacher mark-entry functions.")
     st.stop()
 
-
-# =========================================================
-# TEACHER COURSE SELECTION (REUSED FROM THE OTHER TEAM)
-# =========================================================
-
-matching_courses = st.session_state["teacher_courses"].copy()
-for col in ["course type", "semester", "course name", "course code", "offering department"]:
-    matching_courses[col] = matching_courses[col].astype(str).str.strip()
-matching_courses = matching_courses[
-    (matching_courses["course type"] != "") &
-    (matching_courses["semester"] != "") &
-    (matching_courses["course name"] != "") &
-    (matching_courses["course code"] != "") &
-    (matching_courses["offering department"] != "")
+# Teacher: course options are restricted to the authenticated teacher's allocations.
+assigned_courses = st.session_state["teacher_courses"].copy()
+for col in teacher_required_columns:
+    assigned_courses[col] = assigned_courses[col].apply(auth_text)
+assigned_courses = assigned_courses[
+    assigned_courses["course type"].ne("")
+    & assigned_courses["semester"].ne("")
+    & assigned_courses["course name"].ne("")
+    & assigned_courses["course code"].ne("")
+    & assigned_courses["offering department"].ne("")
 ].copy()
-
-
-def reset_after_course_type():
-    st.session_state.pop("teacher_semester", None)
-    st.session_state.pop("teacher_course_name", None)
-    st.session_state["selected_course_details"] = None
-    st.session_state["show_data_entry"] = False
-
-
-def reset_after_semester():
-    st.session_state.pop("teacher_course_name", None)
-    st.session_state["selected_course_details"] = None
-    st.session_state["show_data_entry"] = False
-
-
-if matching_courses.empty:
-    st.error("No complete course information is available for this teacher. Please check teachers.xlsx.")
+if assigned_courses.empty:
+    st.error("No complete course allocation was found for this teacher in teachers.xlsx.")
     st.stop()
 
-if not st.session_state.get("show_data_entry", False):
-    st.subheader("Teacher Dashboard")
-    st.write("Select your assigned course details.")
-    course_types = sorted(matching_courses["course type"].unique().tolist(), key=str.casefold)
-    selected_type = st.selectbox(
-        "Course Type", course_types, index=None,
-        placeholder="Select Course Type", key="teacher_course_type",
-        on_change=reset_after_course_type
-    )
 
-    def semester_sort(value):
-        match = re.search(r"\d+", str(value))
-        return (0, int(match.group())) if match else (1, str(value).lower())
+def reset_teacher_course_type():
+    for key in ("teacher_semester", "teacher_course_name"):
+        st.session_state.pop(key, None)
+    st.session_state["selected_course_details"] = None
+    st.session_state["data_entry_unlocked"] = False
 
-    type_rows = matching_courses[matching_courses["course type"] == selected_type].copy() if selected_type else matching_courses.iloc[0:0].copy()
-    semesters = sorted(type_rows["semester"].unique().tolist(), key=semester_sort)
-    selected_semester = st.selectbox(
-        "Semester", semesters, index=None, placeholder="Select Semester",
-        disabled=selected_type is None, key="teacher_semester",
-        on_change=reset_after_semester
-    )
-    semester_rows = type_rows[type_rows["semester"] == selected_semester].copy() if selected_semester else type_rows.iloc[0:0].copy()
-    course_names = sorted(semester_rows["course name"].unique().tolist(), key=str.casefold)
-    selected_name = st.selectbox(
-        "Course Name", course_names, index=None, placeholder="Select Course Name",
-        disabled=selected_semester is None, key="teacher_course_name"
-    )
-    chosen = semester_rows[semester_rows["course name"] == selected_name].copy() if selected_name else semester_rows.iloc[0:0].copy()
-    if not chosen.empty:
-        codes = sorted(chosen["course code"].dropna().astype(str).str.strip().unique().tolist())
-        departments = chosen["offering department"].dropna().astype(str).str.strip().unique().tolist()
-        if len(codes) == 1 and len(departments) == 1:
-            course_code = codes[0]
-            department = departments[0]
-            st.text_input("Course Code", value=course_code, disabled=True, key="teacher_course_code_display")
-            st.session_state["selected_course_details"] = {
-                "Teacher Name": st.session_state["user_name"],
-                "Email ID": st.session_state["user_email"],
-                "Offering Department": department,
-                "Course Type": selected_type,
-                "Semester": selected_semester,
-                "Course Name": selected_name,
-                "Course Code": course_code,
-            }
-        else:
-            st.session_state["selected_course_details"] = None
-            st.error("More than one course code or offering department matches this course selection. Please check teachers.xlsx.")
+
+def reset_teacher_semester():
+    st.session_state.pop("teacher_course_name", None)
+    st.session_state["selected_course_details"] = None
+    st.session_state["data_entry_unlocked"] = False
+
+
+def reset_teacher_course_name():
+    st.session_state["selected_course_details"] = None
+    st.session_state["data_entry_unlocked"] = False
+
+
+st.subheader("Teacher Course Selection")
+st.caption("Choose only a course assigned to your institutional account.")
+course_types = sorted(assigned_courses["course type"].unique().tolist(), key=str.casefold)
+selected_course_type = st.selectbox(
+    "Course Type", course_types, index=None, placeholder="Select Course Type",
+    key="teacher_course_type", on_change=reset_teacher_course_type
+)
+if selected_course_type is not None:
+    type_courses = assigned_courses[assigned_courses["course type"].eq(selected_course_type)].copy()
+else:
+    type_courses = assigned_courses.iloc[0:0].copy()
+
+
+def semester_sort(value):
+    match = re.search(r"\d+", str(value))
+    return (0, int(match.group())) if match else (1, str(value).casefold())
+
+semesters = sorted(type_courses["semester"].unique().tolist(), key=semester_sort)
+selected_semester = st.selectbox(
+    "Semester", semesters, index=None, placeholder="Select Semester",
+    key="teacher_semester", disabled=selected_course_type is None,
+    on_change=reset_teacher_semester
+)
+if selected_semester is not None:
+    semester_courses = type_courses[type_courses["semester"].eq(selected_semester)].copy()
+else:
+    semester_courses = type_courses.iloc[0:0].copy()
+course_names = sorted(semester_courses["course name"].unique().tolist(), key=str.casefold)
+selected_course_name = st.selectbox(
+    "Course Name", course_names, index=None, placeholder="Select Course Name",
+    key="teacher_course_name", disabled=selected_semester is None,
+    on_change=reset_teacher_course_name
+)
+
+course_details = None
+if selected_course_name is not None:
+    chosen_rows = semester_courses[semester_courses["course name"].eq(selected_course_name)].copy()
+    unique_codes = sorted(set(chosen_rows["course code"].tolist()))
+    unique_departments = sorted(set(chosen_rows["offering department"].tolist()))
+    if len(unique_codes) == 1 and len(unique_departments) == 1:
+        course_details = {
+            "Teacher Name": st.session_state["user_name"],
+            "Email ID": st.session_state["user_email"],
+            "Offering Department": unique_departments[0],
+            "Course Type": selected_course_type,
+            "Semester": selected_semester,
+            "Course Name": selected_course_name,
+            "Course Code": unique_codes[0],
+        }
+        st.text_input("Course Code", value=unique_codes[0], disabled=True)
     else:
-        st.text_input("Course Code", value="", disabled=True, placeholder="Select a course first", key="teacher_course_code_empty")
-        st.session_state["selected_course_details"] = None
+        st.error("This course selection maps to multiple course codes or departments. Please contact the administrator.")
 
-    st.divider()
-    if st.button("Continue to Data Entry", use_container_width=True, key="continue_to_data_entry"):
-        if st.session_state.get("selected_course_details"):
-            st.session_state["show_data_entry"] = True
-            st.rerun()
-        else:
-            st.warning("Please select valid course details.")
-    st.info("Select your assigned course and click **Continue to Data Entry** to open the marks-entry dashboard.")
+if course_details is not None:
+    st.session_state["selected_course_details"] = course_details
+else:
+    st.session_state["selected_course_details"] = None
+    if selected_course_name is None:
+        st.text_input("Course Code", value="", disabled=True)
+
+if st.button("Continue to Data Entry", type="primary", use_container_width=True):
+    if course_details is None:
+        st.warning("Please select a valid assigned course before continuing.")
+    else:
+        st.session_state["data_entry_unlocked"] = True
+        st.rerun()
+
+if not st.session_state.get("data_entry_unlocked", False) or not st.session_state.get("selected_course_details"):
+    st.info("Select your assigned course and choose Continue to Data Entry to open the mark-entry dashboard.")
     st.stop()
 
+course_details = st.session_state["selected_course_details"]
+st.divider()
 
 # =========================================================
-# DATA ENTRY DASHBOARD - SELECTED COURSE PASSED FROM COURSE SELECTION
+# LOAD STUDENT ROSTER AND APPLY AUTHENTICATED COURSE
 # =========================================================
 
-st.title("CO-PO Data Entry Dashboard")
-st.caption("Course Outcome Assessment Data Entry System")
+if not Path(STUDENT_FILE).exists():
+    st.error(
+        f"Required student roster file '{STUDENT_FILE}' was not found "
+        "in the same folder as app.py."
+    )
+    st.stop()
 
 try:
     student_df = load_student_data(STUDENT_FILE)
 except Exception as exc:
-    st.error(f"Unable to load the marks-entry student roster: {exc}")
+    st.error(f"Unable to load csv-4.csv: {exc}")
     st.stop()
 
-details = st.session_state.get("selected_course_details") or {}
-selected_department = clean_text(details.get("Offering Department", ""))
-selected_programme_type = clean_text(details.get("Course Type", ""))
-selected_course = clean_text(details.get("Course Name", ""))
-course_code = clean_text(details.get("Course Code", ""))
+selected_department = clean_text(course_details["Offering Department"])
+selected_programme_type = clean_text(course_details["Course Type"])
+selected_course = clean_text(course_details["Course Name"])
+course_code = clean_text(course_details["Course Code"])
+course_code_message = ""
 
-if not all([selected_department, selected_programme_type, selected_course, course_code]):
-    st.error("Course details are incomplete. Please return to course selection and select the course again.")
-    if st.button("Back to Course Selection", key="back_to_course_selection_missing"):
-        st.session_state["show_data_entry"] = False
-        st.rerun()
-    st.stop()
-
-# Course mapping: Offering Department -> Subject; Course Type -> Category;
-# Course Name -> Program Title. The Course Code comes from teachers.xlsx.
+# Filter by all three roster dimensions. Never fall back to another course.
 matching_students = student_df[
-    (student_df["Subject"].apply(normalise) == normalise(selected_department)) &
-    (student_df["Category"].apply(normalise) == normalise(selected_programme_type)) &
-    (student_df["Program Title"].apply(normalise) == normalise(selected_course))
+    student_df["Subject"].apply(normalise).eq(normalise(selected_department))
+    & student_df["Category"].apply(normalise).eq(normalise(selected_programme_type))
+    & student_df["Program Title"].apply(normalise).eq(normalise(selected_course))
 ].copy()
 
-course_info_col, count_info_col, back_col = st.columns([2.2, 1, 1.2])
-with course_info_col:
-    st.text_input("Selected Course", value=selected_course, disabled=True, key="data_entry_selected_course")
-    st.caption(f"Course Code: {course_code} | Semester: {clean_text(details.get('Semester', ''))}")
-with count_info_col:
-    st.metric("Students in selected course", len(matching_students))
-with back_col:
-    if st.button("Change Course", key="change_selected_course", use_container_width=True):
-        st.session_state["show_data_entry"] = False
-        st.rerun()
+st.subheader("Selected Course")
+course_col, type_col, code_col, count_col = st.columns([2, 1.3, 1.2, 1])
+with course_col:
+    st.text_input("Course Name", value=selected_course, disabled=True)
+with type_col:
+    st.text_input("Course Type", value=selected_programme_type, disabled=True)
+with code_col:
+    st.text_input("Course Code", value=course_code, disabled=True)
+with count_col:
+    st.metric("Students", len(matching_students))
+st.caption(f"Offering Department: {selected_department} · Semester: {course_details['Semester']}")
 
 if matching_students.empty:
-    st.error("No students in csv-4.csv match the selected Department, Course Type and Course Name. Check the course details and roster values.")
+    st.error(
+        "No students were found in csv-4.csv for this exact combination of "
+        "Offering Department, Course Type and Course Name. Data entry is blocked "
+        "to prevent marks being recorded against the wrong course."
+    )
     st.stop()
+
 
 # =========================================================
 # CREATE TWO TABS
